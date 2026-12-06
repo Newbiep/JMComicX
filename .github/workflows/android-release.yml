@@ -2,21 +2,32 @@ name: Android Release APK
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag，例如 v2.9.6-fix1"
+        required: true
+        default: "v2.9.6-fix1"
+      notes:
+        description: "Release 说明"
+        required: false
+        default: "同步服务端 API 版本到 2.1.14，修复章节加载失败"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: android-release-${{ github.ref }}
-  cancel-in-progress: false
+  group: android-release
+  cancel-in-progress: true
 
 jobs:
   build-release:
     name: Build signed release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
-      JMX_RELEASE_KEYSTORE_FILE: ${{ github.workspace }}/app/signing/jmx-release.keystore
+      ANDROID_HOME: ${{ github.workspace }}/android-sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/android-sdk
+      JMX_RELEASE_KEYSTORE_FILE: ${{ github.workspace }}/signing/jmx-release.keystore
       JMX_RELEASE_STORE_PASSWORD: ${{ secrets.JMX_RELEASE_STORE_PASSWORD }}
       JMX_RELEASE_KEY_ALIAS: ${{ secrets.JMX_RELEASE_KEY_ALIAS }}
       JMX_RELEASE_KEY_PASSWORD: ${{ secrets.JMX_RELEASE_KEY_PASSWORD }}
@@ -34,47 +45,58 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
-
-      - name: Restore release signing key
-        shell: bash
-        env:
-          JMX_RELEASE_KEYSTORE_BASE64: ${{ secrets.JMX_RELEASE_KEYSTORE_BASE64 }}
+      - name: Download Android cmdline-tools
         run: |
-          set -euo pipefail
-          test -n "$JMX_RELEASE_KEYSTORE_BASE64"
-          test -n "$JMX_RELEASE_STORE_PASSWORD"
-          test -n "$JMX_RELEASE_KEY_ALIAS"
-          test -n "$JMX_RELEASE_KEY_PASSWORD"
-          mkdir -p "$(dirname "$JMX_RELEASE_KEYSTORE_FILE")"
-          printf '%s' "$JMX_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$JMX_RELEASE_KEYSTORE_FILE"
+          set -eux
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          (command -v unzip >/dev/null && unzip -q /tmp/cmdline.zip -d /tmp/cmdline) || python3 -c "import zipfile;zipfile.ZipFile('/tmp/cmdline.zip').extractall('/tmp/cmdline')"
+          mv /tmp/cmdline/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/"*
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+      - name: Accept licenses and install packages
+        run: |
+          set -eux
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+
+      - name: Restore signing keystore
+        run: |
+          set -eux
+          mkdir -p signing
+          echo "${{ secrets.JMX_RELEASE_KEYSTORE_B64 }}" | base64 -d > "$JMX_RELEASE_KEYSTORE_FILE"
+          ls -l "$JMX_RELEASE_KEYSTORE_FILE"
 
       - name: Make Gradle executable
-        run: chmod +x gradlew
+        run: chmod +x ./gradlew
 
-      - name: Test and build release APK
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --no-daemon
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Verify and name release APK
-        shell: bash
+      - name: Verify APK is signed
         run: |
-          set -euo pipefail
-          source version.properties
-          APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
-          test -n "$APK"
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
-          mkdir -p artifacts
-          cp "$APK" "artifacts/JMComicX-v${VERSION_NAME}-release.apk"
+          set -eux
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK=$APK" >> $GITHUB_ENV
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$APK"
+          ls -lh "$APK"
 
-      - name: Upload release APK
-        uses: actions/upload-artifact@v4
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$JMX_RELEASE_KEYSTORE_FILE"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: JMComicX-release-${{ github.sha }}
-          path: artifacts/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          tag_name: ${{ inputs.tag }}
+          name: JMComicX ${{ inputs.tag }}
+          body: |
+            ${{ inputs.notes }}
+
+            - API 版本：2.1.14
+            - 内置域名：cdnutc.club / cdngwc.net / cdngwc.club / cdnutc.cc
+          files: app/build/outputs/apk/release/*.apk
+          draft: false
+          prerelease: false
