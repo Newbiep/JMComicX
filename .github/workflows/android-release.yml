@@ -60,7 +60,14 @@ jobs:
           set -eux
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          # android-37 目前仍是预览版，包名带后缀；自动探测可用的最高版本
+          AVAIL=$("$SDKM" --list 2>/dev/null | sed -n 's/^ *platforms;\(android-[0-9A-Za-z.-]*\).*/\1/p' | sort -u | tail -3)
+          echo "available platforms: $AVAIL"
+          PLAT=$(echo "$AVAIL" | grep -E '^android-37' | head -1)
+          [ -z "$PLAT" ] && PLAT=$(echo "$AVAIL" | tail -1)
+          BT=$("$SDKM" --list 2>/dev/null | sed -n 's/^ *build-tools;\([0-9.]*\).*/\1/p' | sort -V | tail -1)
+          echo "using: $PLAT / build-tools;$BT"
+          "$SDKM" "platform-tools" "platforms;$PLAT" "build-tools;$BT"
 
       - name: Restore signing keystore
         run: |
