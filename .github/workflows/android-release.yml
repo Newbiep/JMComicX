@@ -27,6 +27,8 @@ jobs:
     env:
       ANDROID_HOME: ${{ github.workspace }}/android-sdk
       ANDROID_SDK_ROOT: ${{ github.workspace }}/android-sdk
+      # 让 AGP 自己按 compileSdk 去下载对应平台（37 目前只有 canary 预览）
+      ANDROID_GRADLE_PLUGIN_SDK_DOWNLOAD: "true"
       JMX_RELEASE_KEYSTORE_FILE: ${{ github.workspace }}/signing/jmx-release.keystore
       JMX_RELEASE_STORE_PASSWORD: ${{ secrets.JMX_RELEASE_STORE_PASSWORD }}
       JMX_RELEASE_KEY_ALIAS: ${{ secrets.JMX_RELEASE_KEY_ALIAS }}
@@ -55,19 +57,14 @@ jobs:
           chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/"*
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
-      - name: Accept licenses and install packages
+      - name: Accept licenses and install base packages
         run: |
           set -eux
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          # android-37 目前仍是预览版，包名带后缀；自动探测可用的最高版本
-          AVAIL=$("$SDKM" --list 2>/dev/null | sed -n 's/^ *platforms;\(android-[0-9A-Za-z.-]*\).*/\1/p' | sort -u | tail -3)
-          echo "available platforms: $AVAIL"
-          PLAT=$(echo "$AVAIL" | grep -E '^android-37' | head -1)
-          [ -z "$PLAT" ] && PLAT=$(echo "$AVAIL" | tail -1)
-          BT=$("$SDKM" --list 2>/dev/null | sed -n 's/^ *build-tools;\([0-9.]*\).*/\1/p' | sort -V | tail -1)
-          echo "using: $PLAT / build-tools;$BT"
-          "$SDKM" "platform-tools" "platforms;$PLAT" "build-tools;$BT"
+          # compileSdk 37 目前在 Google 仓库里只有 canary 预览包，
+          # 平台的安装交给 AGP 的 sdkDownload 自动完成（见下面 env），这里只装基础工具
+          "$SDKM" "platform-tools"
 
       - name: Restore signing keystore
         run: |
